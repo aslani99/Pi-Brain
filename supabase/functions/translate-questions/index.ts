@@ -94,17 +94,25 @@ Deno.serve(async (req) => {
     const sourceLocale = normalizeSupportedLocale(body.source_locale ?? "en") ?? "en";
     const statusFilter = ["approved", "draft", "all"].includes(body.status_filter) ? String(body.status_filter) : "approved";
     const category = typeof body.category === "string" && body.category.trim() ? body.category.trim().slice(0, 64) : null;
+    const difficulty = ["easy", "medium", "hard"].includes(body.difficulty) ? String(body.difficulty) : null;
 
     const admin = getAdminClient();
-    let sourceQuery = admin.from("questions")
-      .select("id,slug,category,difficulty,locale,prompt,options,answer_index,explanation,source_refs,review_status")
-      .eq("locale", sourceLocale).neq("review_status", "rejected").order("created_at", { ascending: true });
-    if (statusFilter === "approved" || statusFilter === "draft") sourceQuery = sourceQuery.eq("review_status", statusFilter);
-    if (category) sourceQuery = sourceQuery.eq("category", category);
-
-    const { data: sourceRows, error: sourceError } = await sourceQuery;
-    if (sourceError) throw sourceError;
-    const sources = (sourceRows ?? []) as SourceQuestionRow[];
+    const sources: SourceQuestionRow[] = [];
+    for (let from = 0; ; from += 1000) {
+      let sourceQuery = admin.from("questions")
+        .select("id,slug,category,difficulty,locale,prompt,options,answer_index,explanation,source_refs,review_status")
+        .eq("locale", sourceLocale).neq("review_status", "rejected")
+        .order("created_at", { ascending: true })
+        .range(from, from + 999);
+      if (statusFilter === "approved" || statusFilter === "draft") sourceQuery = sourceQuery.eq("review_status", statusFilter);
+      if (category) sourceQuery = sourceQuery.eq("category", category);
+      if (difficulty) sourceQuery = sourceQuery.eq("difficulty", difficulty);
+      const { data: page, error: sourceError } = await sourceQuery;
+      if (sourceError) throw sourceError;
+      const rows = (page ?? []) as SourceQuestionRow[];
+      sources.push(...rows);
+      if (rows.length < 1000) break;
+    }
 
     const requestedTargets = Array.isArray(body.target_locales) && body.target_locales.length > 0
       ? [...new Set(body.target_locales.map((x: unknown) => normalizeSupportedLocale(x)).filter((c: string | null): c is string => Boolean(c && c !== sourceLocale)))]
@@ -114,10 +122,19 @@ Deno.serve(async (req) => {
     const existingByLocale = new Map<string, Set<string>>();
     for (const l of requestedTargets) existingByLocale.set(l, new Set());
     if (sources.length > 0) {
-      const { data: existingRows, error: existingError } = await admin.from("questions")
-        .select("slug,locale").in("slug", sources.map((r) => r.slug)).in("locale", requestedTargets);
-      if (existingError) throw existingError;
-      for (const r of existingRows ?? []) existingByLocale.get(r.locale)?.add(r.slug);
+      const sourceSlugs = new Set(sources.map((r) => r.slug));
+      for (const targetLocale of requestedTargets) {
+        for (let from = 0; ; from += 1000) {
+          const { data: existingRows, error: existingError } = await admin.from("questions")
+            .select("slug").eq("locale", targetLocale).range(from, from + 999);
+          if (existingError) throw existingError;
+          const rows = existingRows ?? [];
+          for (const r of rows) {
+            if (sourceSlugs.has(r.slug)) existingByLocale.get(targetLocale)?.add(r.slug);
+          }
+          if (rows.length < 1000) break;
+        }
+      }
     }
 
     if (action === "coverage") {
