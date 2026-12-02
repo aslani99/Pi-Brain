@@ -1,15 +1,32 @@
+function parseAllowedOrigins(): string[] {
+  const raw = Deno.env.get("APP_ALLOWED_ORIGIN") ?? "";
+  return raw
+    .split(",")
+    .map((item) => item.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+}
+
+function resolveAllowedOrigin(req: Request): { allowed: boolean; headerValue: string } {
+  const allowedOrigins = parseAllowedOrigins();
+  const requestOrigin = req.headers.get("origin")?.trim().replace(/\/+$/, "") ?? "";
+  if (allowedOrigins.length === 0) {
+    return { allowed: true, headerValue: requestOrigin || "*" };
+  }
+  if (!requestOrigin) {
+    return { allowed: true, headerValue: allowedOrigins[0] };
+  }
+  const matched = allowedOrigins.includes(requestOrigin);
+  return { allowed: matched, headerValue: matched ? requestOrigin : "null" };
+}
+
 function isOriginAllowed(req: Request): boolean {
-  const configuredOrigin = Deno.env.get("APP_ALLOWED_ORIGIN");
-  const requestOrigin = req.headers.get("origin");
-  // During local setup the origin is open; production should set the exact HTTPS app origin.
-  return !configuredOrigin || !requestOrigin || requestOrigin === configuredOrigin;
+  return resolveAllowedOrigin(req).allowed;
 }
 
 export function corsHeaders(req: Request): Record<string, string> {
-  const configuredOrigin = Deno.env.get("APP_ALLOWED_ORIGIN");
-  const requestOrigin = req.headers.get("origin");
+  const { headerValue } = resolveAllowedOrigin(req);
   return {
-    "Access-Control-Allow-Origin": configuredOrigin ? (requestOrigin === configuredOrigin ? configuredOrigin : "null") : "*",
+    "Access-Control-Allow-Origin": headerValue,
     "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-pi-admin-secret",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Vary": "Origin",
